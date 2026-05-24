@@ -101,59 +101,90 @@ function Nav({ visible }: { visible: boolean }) {
 }
 
 function ZoomHero({ onReveal }: { onReveal: () => void }) {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const videoRef        = useRef<HTMLVideoElement>(null);
+  const containerRef    = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState(false);
-  const revealedRef = useRef(false);
+  const revealedRef     = useRef(false);
+  const targetTimeRef   = useRef(0);
+  const isScrollingRef  = useRef(false);
+  const autoScrollRef   = useRef(false);
+  const scrollTimerRef  = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rafRef          = useRef<number | null>(null);
 
   useEffect(() => {
-    const video = videoRef.current;
+    const video     = videoRef.current;
     const container = containerRef.current;
     if (!video || !container) return;
 
-    video.pause();
-    video.currentTime = 0;
-
-    const handleScroll = () => {
-      const containerTop = container.offsetTop;
-      const containerHeight = container.offsetHeight - window.innerHeight;
-      const scrolled = window.scrollY - containerTop;
-      const progress = Math.max(0, Math.min(1, scrolled / containerHeight));
-
-      if (video.duration) {
-        video.pause();
-        video.currentTime = progress * video.duration;
+    /* ── RAF loop: smoothly lerp currentTime → target ── */
+    const tick = () => {
+      if (isScrollingRef.current && video.duration) {
+        const diff = targetTimeRef.current - video.currentTime;
+        // 0.1 = lerp factor — increase for snappier, decrease for silkier
+        if (Math.abs(diff) > 0.001) {
+          video.currentTime += diff * 0.18;
+        }
+        const p = video.currentTime / video.duration;
+        if (p >= 0.95 && !revealedRef.current) {
+          revealedRef.current = true; setShown(true); onReveal();
+        }
+        if (p < 0.95 && revealedRef.current) {
+          revealedRef.current = false; setShown(false);
+        }
       }
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
 
-      if (progress >= 0.95 && !revealedRef.current) {
-        revealedRef.current = true;
-        setShown(true);
-        onReveal();
-      }
-
-      if (progress < 0.95 && revealedRef.current) {
-        revealedRef.current = false;
-        setShown(false);
+    /* ── Auto-scroll the page as video plays naturally ── */
+    const handleTimeUpdate = () => {
+      if (isScrollingRef.current || !video.duration) return;
+      const p  = video.currentTime / video.duration;
+      const cH = container.offsetHeight - window.innerHeight;
+      autoScrollRef.current = true;
+      window.scrollTo(0, container.offsetTop + p * cH);
+      setTimeout(() => { autoScrollRef.current = false; }, 50);
+      if (p >= 0.95 && !revealedRef.current) {
+        revealedRef.current = true; setShown(true); onReveal();
       }
     };
 
+    /* ── Scroll sets target; RAF lerps toward it ── */
+    const handleScroll = () => {
+      if (autoScrollRef.current) return;
+      if (!video.paused) video.pause();
+      isScrollingRef.current = true;
+
+      const cH       = container.offsetHeight - window.innerHeight;
+      const scrolled = window.scrollY - container.offsetTop;
+      const p        = Math.max(0, Math.min(1, scrolled / cH));
+      targetTimeRef.current = p * (video.duration || 0);
+
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+      scrollTimerRef.current = setTimeout(() => {
+        isScrollingRef.current = false;
+        if (video.currentTime < (video.duration || 0) * 0.95) video.play();
+      }, 200);
+    };
+
+    video.addEventListener("timeupdate", handleTimeUpdate);
     window.addEventListener("scroll", handleScroll, { passive: true });
-    return () => window.removeEventListener("scroll", handleScroll);
+
+    return () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      video.removeEventListener("timeupdate", handleTimeUpdate);
+      window.removeEventListener("scroll", handleScroll);
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    };
   }, [onReveal]);
 
   return (
-    <div ref={containerRef} style={{ position: "relative", height: "500vh" }}>
+    <div ref={containerRef} style={{ position: "relative", height: "300vh" }}>
       <div style={{ position: "sticky", top: 0, height: "100vh", overflow: "hidden", background: "#000" }}>
         <video
           ref={videoRef}
-          muted
-          playsInline
-          preload="auto"
-          onPlay={(e) => e.currentTarget.pause()}
-          onLoadedMetadata={(e) => {
-            e.currentTarget.pause();
-            e.currentTarget.currentTime = 0;
-          }}
+          autoPlay muted playsInline preload="auto"
+          onLoadedMetadata={(e) => { e.currentTarget.currentTime = 0; }}
           style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }}
         >
           <source src="/hero.mp4" type="video/mp4" />
@@ -170,8 +201,7 @@ function ZoomHero({ onReveal }: { onReveal: () => void }) {
           position: "absolute", inset: 0, zIndex: 6,
           display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
           textAlign: "center", color: "#fff", padding: "2rem",
-          opacity: shown ? 1 : 0,
-          transform: shown ? "translateY(0)" : "translateY(24px)",
+          opacity: shown ? 1 : 0, transform: shown ? "translateY(0)" : "translateY(24px)",
           transition: "opacity 1.2s ease, transform 1.2s ease",
           pointerEvents: shown ? "all" : "none",
         }}>
